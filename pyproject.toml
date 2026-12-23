@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lexgraph"
+version = "0.1.0"
+description = "Citation-graph retrieval for regulatory question answering on the EU AI Act"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Meriem Benalia" }]
+dependencies = ["numpy>=1.24", "beautifulsoup4>=4.12", "lxml>=5"]
+
+[project.optional-dependencies]
+analysis = ["matplotlib>=3.7"]
+dev = ["pytest>=7", "ruff>=0.4", "matplotlib>=3.7"]
+
+[tool.setuptools.packages.find]
+include = ["lexgraph*"]
+
+[tool.ruff]
+line-length = 132
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E731", "B905"]

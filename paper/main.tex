@@ -1,0 +1,146 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\title{\textbf{LexGraph: Citation-Graph Retrieval for\\Multi-Provision Questions on the EU AI Act}}
+\author{Meriem Benalia\\
+\small University of Science and Technology Houari Boumediene (USTHB), Algiers, Algeria}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Questions about regulation rarely have their answer in one place. The obligations of a provider of a high-risk AI system under the EU AI Act are spread over an article that states the duty, an annex that lists the details and a definition that fixes who is concerned, and these provisions are connected by explicit cross-references (``the information set out in Annex IV''). Retrieval-augmented generation (RAG) systems that rank passages independently often retrieve one of these provisions and miss the others. We parse the official text of Regulation (EU) 2024/1689 into 804 passages and an explicit graph of 763 cross-references and 2{,}069 defined-term links, and compare lexical, dense and hybrid retrieval with two graph-aware re-rankers: one-hop expansion along cross-references and personalised PageRank seeded by hybrid retrieval. Hyper-parameters are tuned on 160 synthetic questions; evaluation uses 40 hand-written questions whose gold provisions were verified against the official text, 27 of which need two or three provisions. Both graph methods raise the fraction of questions whose provisions are all retrieved in the top ten from 0.75 to 0.85, with no question made worse; on multi-provision questions one-hop expansion raises it from 0.67 to 0.81. With 40 test questions, this gain is consistent with the synthetic development set (11 wins, 0 losses, $p=0.001$) but not significant on its own (4 wins, 0 losses, exact $p=0.125$); personalised PageRank's improvement in nDCG@10 (+0.043, 95\% CI [0.011, 0.080]) is. End to end, a 7B model answering from the retrieved passages cites at most one provision that was not in its context, but leaves about a fifth of the relevant provisions it was given uncited, so generation, not only retrieval, limits the completeness of the answers. An ablation shows that explicit references carry the signal and that defined-term links add noise. The corpus, question sets and code are released.
+\end{abstract}
+
+\section{Introduction}
+
+Retrieval-augmented generation \citep{lewis2020rag} is the standard architecture for question answering over private or specialised documents, and legal and regulatory text is one of its most demanding uses. Errors are costly, and commercial legal research tools built on RAG still produce unsupported statements and wrong citations \citep{magesh2024hallucination}.
+
+Legislation has a property that generic RAG pipelines ignore: it is a hypertext. The EU AI Act \citep{euaiact2024} defines high-risk AI systems in Article~6 by reference to Annexes~I and~III, states the content of technical documentation in Article~11 by reference to Annex~IV, and relies throughout on 68 definitions in Article~3. A question such as ``what must the technical documentation of a high-risk AI system contain?'' is answered completely only by the article \emph{and} the annex, but the annex shares few words with the question, so a retriever that scores passages independently easily misses it.
+
+Graph-based RAG methods build a graph over the corpus and use it at retrieval time \citep{edge2024graphrag,gutierrez2024hipporag}. They usually extract that graph with a language model. Legislation already has one, written by its authors in the form of explicit cross-references. We ask whether this free, exact graph helps retrieval for questions that span several provisions, and by how much once the comparison is made with tuned baselines, a held-out test set and paired statistics.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item A structured version of the AI Act: 804 passages at paragraph, definition, recital and annex level, grouped into 306 citable units, with a cross-reference graph parsed from the official XHTML (Section~\ref{sec:corpus}).
+\item Two evaluation sets: 40 hand-written questions with verified gold provisions and evidence phrases, and 160 synthetic questions used only for tuning (Section~\ref{sec:questions}).
+\item A comparison of five retrievers with paired statistics, an edge-type ablation, and an end-to-end evaluation of citations in generated answers (Section~\ref{sec:results}).
+\end{enumerate}
+
+\section{Related work}
+
+\paragraph{Retrieval for RAG.} BM25 \citep{robertson2009bm25} remains a strong lexical baseline; dense multilingual embeddings such as BGE-M3 \citep{chen2024bgem3} capture paraphrase; reciprocal rank fusion \citep{cormack2009rrf} combines the two robustly. Multi-hop question answering \citep{yang2018hotpotqa} motivated iterative and graph-based retrieval.
+
+\paragraph{Graph RAG.} GraphRAG \citep{edge2024graphrag} extracts an entity graph with an LLM and summarises its communities for global questions. HippoRAG \citep{gutierrez2024hipporag} runs personalised PageRank \citep{page1999pagerank,haveliwala2002topic} over an LLM-extracted knowledge graph, seeded by the entities of the query. We apply the same propagation idea to a graph that requires no extraction: the citations the legislator wrote.
+
+\paragraph{Legal retrieval.} LexGLUE \citep{chalkidis2022lexglue} benchmarks legal language understanding; BSARD \citep{louis2022bsard} evaluates statutory article retrieval for questions from laypeople, and found that relevant articles are often hard to retrieve lexically. We focus on regulation-internal structure and on questions whose answer needs several provisions.
+
+\section{Corpus and citation graph}
+\label{sec:corpus}
+
+We obtained the official English XHTML of Regulation (EU) 2024/1689 from the Publications Office of the EU (CELEX 32024R1689) and parsed it into four kinds of passages: 518 numbered article paragraphs, 68 definitions (Article~3 split into one passage per defined term), 180 recitals, and 38 annex passages of about 180 words (annex blocks are split at item boundaries). Each passage belongs to a \emph{unit}---an article, an annex or a recital---which is the granularity at which a lawyer cites and at which we evaluate. There are 306 units.
+
+\paragraph{Edges.} \emph{Reference edges} are extracted with patterns for single references (``Article 6(2)'', ``Annex III''), lists and ranges (``Articles 8 to 15'', ``Articles 16, 17 and 19'') and chapter or section references, which are expanded to the articles they contain. References to other legal acts (``Article 5 of Regulation (EU) 2016/679'') are recognised and discarded, as are self-references. This yields 763 reference edges. \emph{Definition edges} connect a passage to the Article~3 definition of every defined term it uses (2{,}069 edges). The graph has weighted adjacency $W$ with weight 1 for a reference, 0.5 for the reverse direction (a provision is relevant to the provisions that cite it), and 0.1 for a definition link (0.01 in reverse).
+
+\section{Retrieval methods}
+
+All methods share a BM25 index and BGE-M3 dense embeddings (via Ollama) over passages; passage scores are aggregated to units by taking the best passage.
+\begin{itemize}
+\item \textbf{BM25}, \textbf{Dense}: each scorer alone.
+\item \textbf{Hybrid}: reciprocal rank fusion of BM25 and dense ranks ($k=60$).
+\item \textbf{Hybrid + 1-hop}: the top $s$ hybrid passages are seeds; every passage adjacent to a seed receives a bonus $\delta$ times its strongest seed's normalised score, added to the normalised hybrid score.
+\item \textbf{Hybrid + PPR}: personalised PageRank on the row-normalised graph, with restart probability $\alpha$ to the top $s$ seeds weighted by their hybrid scores; the final score is $(1-\gamma)\,\mathrm{hybrid} + \gamma\,\mathrm{PPR}$ after min--max normalisation.
+\end{itemize}
+Graph hyper-parameters are tuned on the development set by grid search on nDCG@10: for PPR $s\in\{5,10,20\}$, $\alpha,\gamma\in\{0.3,0.5,0.7\}$ (selected: $s=5$, $\alpha=0.5$, $\gamma=0.7$); for 1-hop $s\in\{5,10,20\}$, $\delta\in\{0.25,0.5,1\}$ (selected: $s=20$, $\delta=0.25$).
+
+\section{Questions and metrics}
+\label{sec:questions}
+
+\paragraph{Test set.} We wrote 40 questions of the kind a compliance officer asks, covering prohibited practices, high-risk classification, provider and deployer obligations, transparency, general-purpose AI models, governance, penalties and application dates. Each lists its gold units---13 questions need one unit, 23 need two and 4 need three---and, for every gold unit, an evidence phrase that must occur in that unit's text, which a unit test checks against the parsed corpus.
+
+\paragraph{Development set.} To tune without touching the test set, Qwen2.5-7B-Instruct \citep{qwen2024qwen25} generated 120 two-provision questions from pairs of passages connected by a reference edge and 60 single-provision questions; questions that mention article, annex or chapter numbers were discarded, leaving 160. Because the two-provision questions are built from reference edges, this set favours graph methods by construction, which is why it is used only for tuning.
+
+\paragraph{Metrics.} Recall@$k$ (fraction of gold units in the top $k$), \textbf{Complete@$k$} (all gold units in the top $k$: the answer can be complete), MRR and nDCG@10. Confidence intervals are percentile bootstraps over questions (5{,}000 resamples); paired comparisons count questions that improve or worsen and use an exact sign test on those.
+
+\section{Results}
+\label{sec:results}
+
+\begin{table}[t]
+\centering
+\small
+\input{tables/main.tex}
+\caption{Retrieval on the hand-written test set (40 questions; 27 multi-provision, 13 single). Graph hyper-parameters tuned on the synthetic development set.}
+\label{tab:main}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/complete.pdf}
+\caption{Complete@10 by question type, with 95\% bootstrap intervals. Graph methods help on multi-provision questions on both sets.}
+\label{fig:complete}
+\end{figure}
+
+\paragraph{Graph methods retrieve complete provision sets more often.} Table~\ref{tab:main} and Figure~\ref{fig:complete} show the main result. Hybrid retrieval returns every gold unit in its top ten for 75\% of test questions; both graph methods raise this to 85\%. The gain comes from multi-provision questions, where one-hop expansion raises Complete@10 from 0.67 to 0.81 and PPR to 0.78; single-provision questions are near ceiling for every method. The graph methods also have the best MRR and nDCG@10, so the extra provisions are not bought at the price of the first result. Recall@$k$ curves (Figure~\ref{fig:recall}) show that one-hop expansion leads from $k=2$ onwards, while PPR pulls ahead from $k=6$.
+
+\begin{table}[t]
+\centering
+\small
+\input{tables/paired.tex}
+\caption{Paired differences against hybrid retrieval on the test set (bootstrap 95\% CI; questions improved / worsened).}
+\label{tab:paired}
+\end{table}
+
+\paragraph{How sure are we?} Paired comparisons (Table~\ref{tab:paired}) temper the headline. For Complete@10, each graph method improves 4 questions and worsens none. The bootstrap interval excludes zero, but with four discordant questions the exact sign test gives $p=0.125$: on its own, the test set is too small to establish the gain. The development set, with four times more questions, gives the same direction with 11 improvements and no loss for one-hop expansion ($p=0.001$) and 12 against 1 for PPR ($p=0.003$), but it is biased towards graph methods by construction. The one test-set improvement whose confidence interval clearly excludes zero is PPR's nDCG@10 (+0.043, [0.011, 0.080], 13 questions better and 3 worse). We report these numbers rather than the more flattering point estimates because small legal benchmarks are where over-claiming is easiest; a companion study on evaluation gates discusses the issue in detail.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.5\linewidth]{figures/recall_at_k.pdf}
+\caption{Recall@$k$ on the test set.}
+\label{fig:recall}
+\end{figure}
+
+\paragraph{Which edges matter?} Table~\ref{tab:ablation} removes edge types from the graph used by the tuned re-rankers. Removing definition edges changes little (Complete@10 0.825 instead of 0.85), and using definition edges alone is clearly worse---for PPR it falls back to the hybrid baseline (0.75). Definitions are used in hundreds of passages, so their links spread probability mass broadly instead of pointing to the provision that completes an answer. Removing reverse edges keeps Complete@10 but lowers nDCG@10 by about 0.03: being cited by a retrieved provision is informative about relevance.
+
+\begin{table}[t]
+\centering
+\small
+\input{tables/ablation.tex}
+\caption{Edge-type ablation on the test set (hyper-parameters fixed at their tuned values).}
+\label{tab:ablation}
+\end{table}
+
+\paragraph{Remaining failures.} Five test questions remain incomplete for both graph methods. One concerns application dates: Article~113 states dates as calendar dates and lists the provisions to which they apply by number, so a question such as ``from which date do the rules on general-purpose AI models apply?'' shares almost no vocabulary with it (a second date question is missed by one-hop expansion and recovered by PPR). Three need an annex that consists of a list---the criminal offences of Annex~II, the harmonisation legislation of Annex~I, the high-risk use cases of Annex~III for the right to an explanation---whose citing article was not among the seeds. The last requires three governance articles at once. These cases call for query rewriting or for indexing provisions by what they \emph{govern}, not only by their text.
+
+\paragraph{End-to-end answers.} We generated answers with Qwen2.5-7B-Instruct (temperature 0) from the top eight passages and asked it to cite provisions in brackets (Table~\ref{tab:generation}). With one-hop expansion, the context contains every gold unit for 72.5\% of questions instead of 67.5\%, and citation recall rises from 0.69 to 0.73 (multi-provision questions: 0.58 to 0.63), at a small cost in citation precision (0.74 to 0.72). The model is faithful---across 141 citations, it cited only one provision per method that was not in its context---but incomplete: 12 of the 57 gold units present in the hybrid context, and 12 of 60 in the 1-hop context, were never cited. Better retrieval therefore helps only up to the point where the generator stops using what it was given.
+
+\begin{table}[t]
+\centering
+\small
+\input{tables/generation.tex}
+\caption{End-to-end answers on the test set: fraction of questions whose context (top eight passages) contains all gold units, and recall and precision of the provisions cited in the answer.}
+\label{tab:generation}
+\end{table}
+
+\section{Limitations}
+
+The test set has 40 questions, written by one person who knows the regulation's structure; this makes it reliable but small, and Section~\ref{sec:results} shows what that means for significance. The development set was generated from reference edges and is biased towards graph methods. We study one regulation in English; references in other legal systems and languages follow other conventions, although the parser handles the common EU forms. Answers were scored on citations, not on legal correctness of their content.
+
+\section{Conclusion}
+
+Legislation carries its own retrieval graph. Using the AI Act's explicit cross-references to expand or propagate the results of hybrid retrieval made complete retrieval of multi-provision answers more frequent, never less, at no cost in ranking quality and with no language-model extraction. The gain is modest and, at the scale of a careful hand-written test set, only partly significant; the remaining errors and the generator's tendency to ignore retrieved provisions point to where the next improvements must come from.
+
+\paragraph{Reproducibility.} \texttt{python scripts/build\_corpus.py} builds the corpus; \texttt{python scripts/make\_synthetic.py} and \texttt{python scripts/run\_eval.py --generate} require a local Ollama server with \texttt{bge-m3} and \texttt{qwen2.5:7b-instruct}; \texttt{python scripts/make\_figures.py} regenerates every table and figure.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}
